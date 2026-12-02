@@ -2,7 +2,7 @@
 
 All notable changes to `rules_omniverse` are documented here.
 
-## [0.4.0] - 2026-12-01
+## [0.4.0] - 2026-12-02
 
 ### Added
 
