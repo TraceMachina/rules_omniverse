@@ -4,3 +4,8 @@ common --build_metadata=pipeline=rules_omniverse
 build --announce_rc
 test --test_output=errors
 test --extra_execution_platforms=//tests:fake_gpu_platform
+
+# Uploads builds to ci.nativelink.com; turned on by nativelink.private.bazelrc.
+common:nativelink --bes_backend=grpcs://ci.nativelink.com:443
+common:nativelink --bes_results_url=https://ci.nativelink.com/a/loadtest/build/
+try-import %workspace%/nativelink.private.bazelrc

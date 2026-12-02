@@ -305,6 +305,13 @@ We prefer to state limits explicitly rather than let you discover them:
 
 ## Contributing
 
+Trace Machina contributors: to send your builds to ci.nativelink.com, create `nativelink.private.bazelrc` in the repository root with your API key. Git ignores the file, and every `bazel` command then reports automatically:
+
+```
+common --config=nativelink
+common --bes_header=x-nativelink-api-key=<api-key>
+```
+
 See [RELEASING.md](RELEASING.md) for the release process and [CHANGELOG.md](CHANGELOG.md) for version history.
 
 ## License
