@@ -1,5 +1,6 @@
 common --enable_bzlmod
 common --incompatible_strict_action_env
+common --build_metadata=pipeline=rules_omniverse
 build --announce_rc
 test --test_output=errors
 test --extra_execution_platforms=//tests:fake_gpu_platform
