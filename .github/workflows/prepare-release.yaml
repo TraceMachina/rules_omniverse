@@ -1,0 +1,160 @@
+# Every other week, open a "Prepare vX.Y.0" pull request when more than three
+# non-merge commits have landed on main since the last release tag.
+#
+# This workflow never tags or publishes. After the pull request is reviewed and
+# merged, a maintainer signs and pushes the tag as described in RELEASING.md,
+# which starts release.yaml.
+name: Prepare release
+
+on:
+  schedule:
+    # Mondays at 17:23 UTC. The job below skips alternate weeks.
+    - cron: "23 17 * * 1"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Skip the every-other-week check (the commit threshold still applies)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+env:
+  MIN_COMMITS: "4" # more than three
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every-other-week gate
+        id: gate
+        env:
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
+        run: |
+          # Count whole weeks since the Unix epoch, so the cadence does not
+          # break at year boundaries the way ISO week numbers do.
+          week=$(( $(date -u +%s) / 604800 ))
+          if [ "${FORCE}" = "true" ] || [ $(( week % 2 )) -eq 0 ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Off week (${week}); skipping."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        if: steps.gate.outputs.run == 'true'
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Decide whether to release
+        id: plan
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          last_tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD)
+          count=$(git rev-list --no-merges --count "${last_tag}..HEAD")
+          echo "Last tag ${last_tag}; ${count} non-merge commits since."
+          if [ "${count}" -lt "${MIN_COMMITS}" ]; then
+            echo "Not enough changes for a release."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          old=${last_tag#v}
+          IFS=. read -r major minor _patch <<< "${old}"
+          new="${major}.$(( minor + 1 )).0"
+          if git rev-parse -q --verify "refs/tags/v${new}" >/dev/null; then
+            echo "Tag v${new} already exists; nothing to prepare."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "release=true"
+            echo "last_tag=${last_tag}"
+            echo "old=${old}"
+            echo "new=${new}"
+            echo "count=${count}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Bump version in all four places
+        if: steps.plan.outputs.release == 'true'
+        env:
+          LAST_TAG: ${{ steps.plan.outputs.last_tag }}
+          OLD: ${{ steps.plan.outputs.old }}
+          NEW: ${{ steps.plan.outputs.new }}
+        run: |
+          set -euo pipefail
+          git log --no-merges --format='- %s (%h)' "${LAST_TAG}..HEAD" > /tmp/commits.md
+          python3 - <<'PY'
+          import os, re, datetime, pathlib
+
+          old, new = os.environ["OLD"], os.environ["NEW"]
+          today = datetime.date.today().isoformat()
+
+          def sub(path, pattern, repl):
+              p = pathlib.Path(path)
+              text = p.read_text()
+              updated, n = re.subn(pattern, repl, text, count=1, flags=re.S)
+              if n != 1:
+                  raise SystemExit(f"{path}: version pattern not found")
+              p.write_text(updated)
+
+          dep = r'(bazel_dep\(name = "rules_omniverse", version = ")' + re.escape(old) + '"'
+          sub("MODULE.bazel", r'(module\(.*?version = ")' + re.escape(old) + '"', r"\g<1>" + new + '"')
+          sub("e2e/bzlmod/MODULE.bazel", dep, r"\g<1>" + new + '"')
+          sub("README.md", dep, r"\g<1>" + new + '"')
+
+          commits = pathlib.Path("/tmp/commits.md").read_text().rstrip()
+          section = (
+              f"## [{new}] - {today}\n\n"
+              "### Changed\n\n"
+              "<!-- Rewrite these commit subjects as user-facing notes before merging. -->\n\n"
+              f"{commits}\n\n"
+          )
+          cl = pathlib.Path("CHANGELOG.md")
+          text = cl.read_text()
+          first = text.index("\n## [") + 1
+          text = text[:first] + section + text[first:]
+          link = f"[{new}]: https://github.com/TraceMachina/rules_omniverse/compare/v{old}...v{new}\n"
+          first_link = text.index(f"[{old}]: ")
+          text = text[:first_link] + link + text[first_link:]
+          cl.write_text(text)
+          PY
+          git diff --stat
+
+      - name: Open or update the release pull request
+        if: steps.plan.outputs.release == 'true'
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          branch: release/prepare-v${{ steps.plan.outputs.new }}
+          delete-branch: true
+          commit-message: Prepare the ${{ steps.plan.outputs.new }} release
+          title: Prepare the ${{ steps.plan.outputs.new }} release
+          body: |
+            ${{ steps.plan.outputs.count }} non-merge commits have landed since `${{ steps.plan.outputs.last_tag }}`, so this
+            opens the every-other-week release.
+
+            This bumps the version to `${{ steps.plan.outputs.new }}` in `MODULE.bazel`,
+            `e2e/bzlmod/MODULE.bazel`, the README consumer snippet and `CHANGELOG.md`.
+
+            Before merging:
+            - [ ] Rewrite the CHANGELOG entry as user-facing notes, and fix the date if it merges later.
+            - [ ] Change the version to a patch release if nothing user-facing changed.
+            - [ ] Run the checks in RELEASING.md (buildifier, `bazel test //...`, the e2e consumer).
+
+            After merging, sign and push the tag from the merged commit on main:
+
+            ```sh
+            VERSION=${{ steps.plan.outputs.new }}
+            git tag -s "v${VERSION}" -m "Release v${VERSION}"
+            git verify-tag "v${VERSION}"
+            git push origin "refs/tags/v${VERSION}"
+            ```
+
+            Pushing the tag starts `release.yaml`, which attests the archive and publishes to the BCR.
