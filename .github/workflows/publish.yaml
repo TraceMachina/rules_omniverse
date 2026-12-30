@@ -31,7 +31,7 @@ jobs:
     uses: bazel-contrib/publish-to-bcr/.github/workflows/publish.yaml@v1.4.2
     with:
       attest: true
-      draft: true
+      draft: false
       release_artifacts_run_id: ${{ inputs.release_artifacts_run_id || github.run_id }}
       tag_name: ${{ inputs.tag_name }}
       registry_fork: TraceMachina/bazel-central-registry
